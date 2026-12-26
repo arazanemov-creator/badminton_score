@@ -25510,7 +25510,7 @@ $S:2}
 A.aoc.prototype={
 $1(a){var s=A.d5().b
 s=s==null?null:s.canvasKitBaseUrl
-return(s==null?"https://www.gstatic.com/flutter-canvaskit/42d3d75a56efe1a2e9902f52dc8006099c45d937/":s)+a},
+return(s==null?"https://www.gstatic.com/flutter-canvaskit/425cfb54d01a9472b3e81d9e76fd63a4a44cfbcb/":s)+a},
 $S:99}
 A.Hf.prototype={
 TG(){var s=this.a7N(),r=$.b8.bC().ImageFilter.MakeColorFilter(s,null)
@@ -41034,7 +41034,7 @@ this.r1()},
 vP(){var s=0,r=A.S(t.ob),q,p,o,n
 var $async$vP=A.T(function(a,b){if(a===1)return A.P(b,r)
 for(;;)switch(s){case 0:n=$.i5()
-n.eC("eval",['      (function() {\n        window._matchSyncResult = null;\n        var base = "https://firestore.googleapis.com/v1/projects/badminton-match-9a9b0/databases/(default)/documents";\n        Promise.all([\n          fetch(base + "/players?orderBy=ruby&pageSize=300").then(function(r){ return r.json(); }),\n          fetch(base + "/sessions/current/participants?pageSize=300").then(function(r){ return r.json(); }),\n          fetch(base + "/sessions/current/matches?pageSize=300").then(function(r){ return r.json(); })\n        ]).then(function(results){\n          window._matchSyncResult = {\n            ok: true,\n            data: JSON.stringify({players: results[0], participants: results[1], matches: results[2]})\n          };\n        }).catch(function(e){\n          window._matchSyncResult = { ok: false, data: null };\n        });\n      })();\n    '])
+n.eC("eval",['      (function() {\n        window._matchSyncResult = null;\n        var base = "https://firestore.googleapis.com/v1/projects/badminton-match-9a9b0/databases/(default)/documents/orgs/gamagori";\n        Promise.all([\n          fetch(base + "/players?orderBy=ruby&pageSize=300").then(function(r){ return r.json(); }),\n          fetch(base + "/sessions/current/participants?pageSize=300").then(function(r){ return r.json(); }),\n          fetch(base + "/sessions/current/matches?pageSize=300").then(function(r){ return r.json(); })\n        ]).then(function(results){\n          window._matchSyncResult = {\n            ok: true,\n            data: JSON.stringify({players: results[0], participants: results[1], matches: results[2]})\n          };\n        }).catch(function(e){\n          window._matchSyncResult = { ok: false, data: null };\n        });\n      })();\n    '])
 p=t.z,o=0
 case 3:if(!(o<100)){s=5
 break}s=6
@@ -41054,7 +41054,7 @@ case 1:return A.Q(q,r)}})
 return A.R($async$vP,r)},
 a8Z(){var s
 if(!this.f)return
-try{$.i5().eC("eval",['        (function() {\n          var url = "https://firestore.googleapis.com/v1/projects/badminton-match-9a9b0"\n            + "/databases/(default)/documents/sessions/current"\n            + "?updateMask.fieldPaths=scoreAppStartedAt";\n          fetch(url, {\n            method: "PATCH",\n            headers: { "Content-Type": "application/json" },\n            body: JSON.stringify({\n              fields: { scoreAppStartedAt: { timestampValue: new Date().toISOString() } }\n            })\n          }).catch(function(e){ console.log("match start notify failed:", e); });\n        })();\n      '])}catch(s){}},
+try{$.i5().eC("eval",['        (function() {\n          var url = "https://firestore.googleapis.com/v1/projects/badminton-match-9a9b0"\n            + "/databases/(default)/documents/orgs/gamagori/sessions/current"\n            + "?updateMask.fieldPaths=scoreAppStartedAt";\n          fetch(url, {\n            method: "PATCH",\n            headers: { "Content-Type": "application/json" },\n            body: JSON.stringify({\n              fields: { scoreAppStartedAt: { timestampValue: new Date().toISOString() } }\n            })\n          }).catch(function(e){ console.log("match start notify failed:", e); });\n        })();\n      '])}catch(s){}},
 v1(){var s=0,r=A.S(t.m9),q,p=2,o=[],n=this,m,l,k,j,i,h,g,f,e,d,c,b,a,a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,b0,b1,b2,b3,b4,b5,b6,b7,b8,b9,c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,d0,d1,d2,d3,d4
 var $async$v1=A.T(function(d5,d6){if(d5===1){o.push(d6)
 s=p}for(;;)switch(s){case 0:p=4
