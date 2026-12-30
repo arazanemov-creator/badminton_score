@@ -1,0 +1,1219 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="description" content="バドミントンスコアアプリ用 Bluetoothリモコン動作確認ページ。端末内だけで入力イベントを記録・判定します。">
+<meta name="mobile-web-app-capable" content="yes">
+<title>リモコン動作確認 | バドミントンスコア</title>
+<link rel="icon" type="image/png" href="favicon.png">
+<style>
+/*
+  バドミントンスコアアプリ用 リモコン動作確認ページ（単体で完結する静的HTML）
+
+  ・Flutterアプリ（index.html / main.dart.js）とは完全に独立している。
+    スコアアプリ側のコードは1行も読み込まないので、相互に影響しない。
+  ・通信もログイン保存も一切しない。すべて端末内で処理する。
+  ・スコアアプリ本体の入力判定ロジック（lib/main.dart の
+    _initAudio() 内の生JS と _handleKeyEvent()／_checkBtTrigger()）を
+    同じ数値で再現している。数値を変えるときは両方を直すこと。
+*/
+:root {
+  --bg:        #11151c;
+  --panel:     #1b212b;
+  --panel2:    #232b37;
+  --line:      #333d4d;
+  --fg:        #e8edf4;
+  --dim:       #93a1b5;
+  --a:         #ff5a6e; /* Aサイド＝赤（スコアアプリと同じ色の並び） */
+  --b:         #4d9bff; /* Bサイド＝青 */
+  --ok:        #3ddc84;
+  --warn:      #ffc14d;
+  --ng:        #ff6b6b;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  background: var(--bg); color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+}
+body { padding-bottom: 24px; }
+h1, h2, h3 { margin: 0; font-weight: 700; }
+button {
+  font: inherit; color: var(--fg); background: var(--panel2);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 14px; cursor: pointer; touch-action: manipulation;
+}
+button:active { background: #2e3845; }
+button.primary { background: #2b5fa8; border-color: #3a76c9; }
+button.danger  { background: #7a2b32; border-color: #a33a44; }
+input[type="text"] {
+  font: inherit; color: var(--fg); background: #141922;
+  border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
+  min-width: 0;
+}
+input[type="text"]::placeholder { color: #6b7789; }
+
+/* ── ヘッダー ─────────────────────────────────────────────── */
+header {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.title-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+h1 { font-size: 17px; }
+.title-row .sub { font-size: 12px; color: var(--dim); }
+.device-row {
+  display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;
+}
+.device-row input { flex: 1 1 180px; }
+
+/* ── 判定ストリップ ───────────────────────────────────────── */
+#verdict {
+  padding: 12px 14px; background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  min-height: 62px;
+  display: flex; align-items: center; gap: 12px;
+}
+#verdict .big { font-size: 20px; font-weight: 700; line-height: 1.25; }
+#verdict .detail { font-size: 12px; color: var(--dim); margin-top: 3px; }
+.v-a  { color: var(--a); }
+.v-b  { color: var(--b); }
+.v-ng { color: var(--ng); }
+.v-warn { color: var(--warn); }
+.v-dim { color: var(--dim); }
+
+/* ── 捕捉エリア ───────────────────────────────────────────── */
+#stage {
+  position: relative;
+  width: 100%; height: 42vh; min-height: 200px; max-height: 420px;
+  background: #0c1016;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+  cursor: crosshair;
+}
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#stageHint {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 6px;
+  pointer-events: none; text-align: center; padding: 0 16px;
+}
+#stageHint .h1 { font-size: 15px; color: var(--dim); }
+#stageHint .h2 { font-size: 12px; color: #6b7789; }
+#keyOverlay {
+  position: absolute; left: 0; right: 0; top: 10px;
+  text-align: center; pointer-events: none;
+  font-size: 30px; font-weight: 700; letter-spacing: .02em;
+  text-shadow: 0 2px 10px rgba(0,0,0,.8);
+  opacity: 0; transition: opacity .25s;
+}
+#keyOverlay.show { opacity: 1; transition: none; }
+#keyOverlay .code { display: block; font-size: 12px; font-weight: 400; color: var(--dim); margin-top: 2px; }
+.stage-tag {
+  position: absolute; bottom: 6px; font-size: 11px; color: #5d6978; pointer-events: none;
+}
+.stage-tag.l { left: 8px; }
+.stage-tag.r { right: 8px; }
+
+/* ── パネル群 ─────────────────────────────────────────────── */
+.panels { display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; align-items: flex-start; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px; flex: 1 1 320px; min-width: 0;
+}
+.card > h2 {
+  font-size: 13px; color: var(--dim); letter-spacing: .04em;
+  margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.card > h2 .note { font-weight: 400; font-size: 11px; color: #6b7789; }
+
+/* 模擬テスト */
+.sim-score { display: flex; align-items: stretch; gap: 8px; }
+.sim-side {
+  flex: 1; text-align: center; padding: 10px 4px; border-radius: 8px;
+  background: #141922; border: 1px solid var(--line);
+}
+.sim-side .lbl { font-size: 11px; color: var(--dim); }
+.sim-side .num { font-size: 34px; font-weight: 700; line-height: 1.05; }
+.sim-side.a .num { color: var(--a); }
+.sim-side.b .num { color: var(--b); }
+.sim-side .serve { font-size: 11px; height: 14px; color: var(--ok); }
+.sim-state {
+  margin-top: 8px; font-size: 12px; color: var(--dim);
+  display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.sim-actions { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
+.sim-actions button { padding: 7px 11px; font-size: 13px; }
+#simModal {
+  margin-top: 10px; padding: 10px; border-radius: 8px;
+  background: #2a1f22; border: 1px solid #7a2b32; font-size: 13px;
+}
+#simModal .m-title { font-weight: 700; margin-bottom: 4px; }
+#simModal .m-note { font-size: 11px; color: var(--dim); margin: 6px 0 8px; }
+#simLog {
+  margin-top: 10px; font-size: 12px; max-height: 120px; overflow-y: auto;
+  border-top: 1px solid var(--line); padding-top: 8px;
+}
+#simLog .row { padding: 2px 0; color: var(--dim); }
+#simLog .row b { color: var(--fg); font-weight: 600; }
+
+/* 互換性サマリー */
+.sum-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.sum-cell {
+  background: #141922; border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px;
+}
+.sum-cell .k { font-size: 11px; color: var(--dim); }
+.sum-cell .v { font-size: 22px; font-weight: 700; }
+#sumOverall { margin-top: 10px; font-size: 13px; line-height: 1.5; }
+
+/* 履歴 */
+#history { max-height: 50vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.burst {
+  border: 1px solid var(--line); border-radius: 8px;
+  margin-bottom: 8px; background: #141922; overflow: hidden;
+}
+.burst-head {
+  display: flex; align-items: center; gap: 8px; padding: 7px 9px;
+  background: var(--panel2); flex-wrap: wrap;
+}
+.burst-head .idx { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.burst-head .vd { font-size: 13px; font-weight: 700; }
+.burst-head .cnt {
+  font-size: 11px; color: var(--dim); background: #141922;
+  border: 1px solid var(--line); border-radius: 10px; padding: 1px 7px;
+}
+.burst-head input { flex: 1 1 110px; padding: 4px 7px; font-size: 12px; }
+.burst-evts { padding: 4px 0; }
+.evt {
+  display: flex; gap: 8px; padding: 2px 9px; font-size: 11.5px;
+  font-variant-numeric: tabular-nums; line-height: 1.5;
+}
+.evt .t { color: #6b7789; min-width: 54px; text-align: right; }
+.evt .n { min-width: 108px; color: var(--fg); }
+.evt .d { color: var(--dim); word-break: break-all; }
+.evt.k  .n { color: #c3a6ff; }
+.evt.p  .n { color: #7fd1ff; }
+.evt.m  .n { color: #8aa0bb; }
+.evt.tch .n { color: #ffb37f; }
+.evt.o  .n { color: #9fb0c5; }
+.evt .d .trg { color: var(--ok); font-weight: 600; }
+.evt .d .ign { color: var(--warn); }
+
+/* 仕様 */
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 0 10px; }
+details > summary {
+  padding: 12px; cursor: pointer; font-size: 13px; color: var(--dim); list-style: none;
+}
+details > summary::-webkit-details-marker { display: none; }
+details > summary::before { content: "▸ "; }
+details[open] > summary::before { content: "▾ "; }
+.spec { padding: 0 14px 14px; font-size: 12.5px; line-height: 1.7; color: var(--dim); }
+.spec table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12px; }
+.spec th, .spec td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+.spec th { background: var(--panel2); color: var(--fg); white-space: nowrap; }
+.spec code { background: #141922; padding: 1px 4px; border-radius: 4px; color: #9fd0ff; }
+.spec ul { margin: 6px 0; padding-left: 20px; }
+.scroll-x { overflow-x: auto; }
+
+#toast {
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%) translateY(14px);
+  background: #2b5fa8; color: #fff; padding: 10px 18px; border-radius: 20px;
+  font-size: 13px; opacity: 0; pointer-events: none; transition: .2s; z-index: 50;
+  max-width: 90vw; text-align: center;
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+@media (min-width: 900px) {
+  #stage { height: 46vh; max-height: none; }
+  #history { max-height: 56vh; }
+}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="title-row">
+    <h1>🏸 リモコン動作確認</h1>
+    <span class="sub">バドミントンスコアアプリ用／ログイン不要・通信なし・端末内で完結</span>
+  </div>
+  <div class="device-row">
+    <input type="text" id="devName" placeholder="リモコンの商品名・型番（任意）" autocomplete="off">
+    <input type="text" id="devNote" placeholder="メモ（任意：押したボタンの位置など）" autocomplete="off">
+  </div>
+  <div class="device-row">
+    <button class="primary" id="btnCopy">📋 診断結果をコピー</button>
+    <button id="btnSave">💾 JSON保存</button>
+    <button class="danger" id="btnClear">🗑 記録を消去</button>
+  </div>
+</header>
+
+<div id="verdict">
+  <div>
+    <div class="big v-dim" id="vMain">下の黒いエリアでリモコンのボタンを押してください</div>
+    <div class="detail" id="vSub">キー入力・タップ・ドラッグのどれでも検出します。ボタンごとに1つずつ試すと分かりやすくなります。</div>
+  </div>
+</div>
+
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="stageHint">
+    <div class="h1">ここでリモコンのボタンを押す／画面をなぞる</div>
+    <div class="h2">点線＝スコアアプリが無視する中央帯／実線＝左右の境目</div>
+  </div>
+  <div id="keyOverlay"></div>
+  <div class="stage-tag l">◀ 左＝Aサイド（赤）</div>
+  <div class="stage-tag r">右＝Bサイド（青） ▶</div>
+</div>
+
+<div class="panels">
+
+  <div class="card">
+    <h2>スコアアプリ 模擬テスト <span class="note">得点加算・取り消し・リセットの入力判定のみ再現</span></h2>
+    <div class="sim-score">
+      <div class="sim-side a">
+        <div class="lbl">Aサイド（左）</div>
+        <div class="num" id="simA">0</div>
+        <div class="serve" id="simServeA"></div>
+      </div>
+      <div class="sim-side b">
+        <div class="lbl">Bサイド（右）</div>
+        <div class="num" id="simB">0</div>
+        <div class="serve" id="simServeB"></div>
+      </div>
+    </div>
+    <div class="sim-state">
+      <span id="simState">状態: サーブ選択待ち</span>
+      <span id="simPending"></span>
+    </div>
+    <div class="sim-actions">
+      <button id="btnSimReset">模擬テストを初期化</button>
+      <button id="btnSimSkipServe">サーブ選択を飛ばす</button>
+    </div>
+    <div id="simModal" hidden>
+      <div class="m-title">リセット確認ダイアログ（模擬）</div>
+      <div class="m-note">スコアアプリではこのダイアログが開いている間、リモコン入力はすべて無視されます。閉じた後も400msは無視されます。</div>
+      <button class="danger" id="btnModalOk">リセット</button>
+      <button id="btnModalCancel">キャンセル</button>
+    </div>
+    <div id="simLog"></div>
+  </div>
+
+  <div class="card">
+    <h2>互換性サマリー</h2>
+    <div class="sum-grid">
+      <div class="sum-cell"><div class="k">Aとして判定</div><div class="v v-a" id="cntA">0</div></div>
+      <div class="sum-cell"><div class="k">Bとして判定</div><div class="v v-b" id="cntB">0</div></div>
+      <div class="sum-cell"><div class="k">無視された入力</div><div class="v v-warn" id="cntIgnored">0</div></div>
+      <div class="sum-cell"><div class="k">未対応の入力</div><div class="v v-ng" id="cntUnknown">0</div></div>
+    </div>
+    <div id="sumOverall" class="v-dim">まだ入力がありません。</div>
+  </div>
+
+</div>
+
+<div class="panels">
+  <div class="card">
+    <h2>入力イベント履歴 <span class="note">新しい操作が上。1操作で複数イベントが出る場合はまとめて表示</span></h2>
+    <div id="history"><div class="v-dim" style="font-size:12px">まだ記録がありません。</div></div>
+  </div>
+</div>
+
+<details>
+  <summary>スコアアプリ側の入力判定仕様（このページが再現しているルール）</summary>
+  <div class="spec">
+    <p>スコアアプリは <b>2つの独立した経路</b> で入力を受け取ります。どちらにも当てはまらない入力は、何をしても反応しません。</p>
+    <div class="scroll-x">
+    <table>
+      <tr><th>経路</th><th>受け付ける入力</th><th>判定</th></tr>
+      <tr>
+        <td>キーボード</td>
+        <td><code>ArrowLeft</code> / <code>ArrowRight</code> のみ<br>（キーダウン時。キーリピートは無視）</td>
+        <td>← = Aサイド、→ = Bサイド</td>
+      </tr>
+      <tr>
+        <td>ポインタ<br>（タップ／ドラッグ）</td>
+        <td><code>pointerdown</code> → <code>pointerup</code> の組</td>
+        <td>
+          <b>ドラッグ</b>：横移動が <code>50px</code> 以上 かつ <code>1000ms</code> 未満 → 左向き=B、右向き=A<br>
+          <b>タップ</b>：それ以外。<b>押し始めたX座標</b>で判定し、画面中央 <code>130px</code> の帯は無視
+        </td>
+      </tr>
+    </table>
+    </div>
+    <ul>
+      <li><b>連打の意味</b>：同じ側を <code>600ms</code> 以内に、1回＝得点加算／2回＝取り消し(UNDO)／3回＝リセット。判定は最後の入力から600ms待ってから確定します。</li>
+      <li><b>上下方向のドラッグ</b>は横移動が50px未満になりやすく、その場合は「押し始めた位置のタップ」として扱われます。中央帯の中で上下になぞると無反応になります。</li>
+      <li><b>中央帯</b>は画面幅の中央 <code>130px</code>（ウィンドウ幅基準）。誤操作防止のため意図的に無視しています。</li>
+      <li><b>連続判定は同じ側のみ</b>：ポインタ経路では、左→右のように違う側を押すと連打カウントは1に戻ります。</li>
+      <li><b>キー経路はキーごとに独立</b>：← と → を続けて押すと、それぞれ1回目として扱われ両方に加点されます。</li>
+      <li><b>50ms以内の連続</b>（ポインタ経路）は取りこぼし防止のため捨てられます。1回の操作で pointerup が2回出るリモコンは、2回目が無視されることがあります。</li>
+      <li><b>ダイアログ表示中</b>と、画面UI操作直後の <code>400ms</code> は入力を無視します。リセット直後は <code>500ms</code> 入力を受け付けません。</li>
+      <li><code>wheel</code>（ホイール／スクロール）、<code>click</code>、Space・Enter・PageUp/PageDown などのキーは <b>一切使っていません</b>。このページでは記録だけします。</li>
+    </ul>
+    <p style="color:#6b7789">※ このページは生イベントの記録と、模擬テストの得点処理を分けています。記録は常に行われ、得点処理は上の判定を通ったものだけに適用されるため、二重に加点されることはありません。</p>
+  </div>
+</details>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+(function () {
+
+// ── スコアアプリ側と一致させる定数 ─────────────────────────────
+// lib/main.dart: _initAudio() 内の生JS と _handleKeyEvent()/_checkBtTrigger()
+const R = {
+  DRAG_MIN_PX:   50,    // ドラッグとみなす横移動量
+  DRAG_MAX_MS:   1000,  // ドラッグとみなす最大時間
+  CENTER_BAND:   130,   // 中央の無視する帯（px, ウィンドウ幅基準）
+  THROTTLE_MS:   50,    // 連続トリガーの最小間隔
+  MULTI_TAP_MS:  600,   // 連打とみなす間隔／確定までの待ち時間
+  POLL_MS:       50,    // Flutter側がJSフラグを見に行く周期
+  UI_IGNORE_MS:  400,   // UI操作直後に入力を無視する時間
+  RESET_GRACE_MS:500,   // リセット直後に入力を受け付けない時間
+  KEYS: ["ArrowLeft", "ArrowRight"],
+};
+// このページ独自の設定
+const BURST_GAP_MS  = 250;  // これ以上間が空いたら「別の操作」として区切る
+const MAX_EVENTS    = 600;  // 記録の上限（古いものから捨てる）
+const MAX_BURSTS    = 120;
+const LONG_PRESS_MS = 600;  // 長押しとみなす閾値（表示用）
+const TRAIL_KEEP    = 6;    // 画面に残すドラッグ軌跡の数
+
+// ── 記録 ────────────────────────────────────────────────────
+const t0 = Date.now();
+let seq = 0;
+const bursts = [];          // [{index,label,startMs,events:[],triggers:[]}]
+const summary = { a: 0, b: 0, ignored: 0, unknown: 0 };
+let renderQueued = false;
+
+function nowMs() { return Date.now() - t0; }
+
+function currentBurst(t) {
+  const last = bursts[bursts.length - 1];
+  if (last && t - last.lastMs <= BURST_GAP_MS) return last;
+  const b = { index: bursts.length + 1, label: "", startMs: t, lastMs: t, events: [], triggers: [] };
+  bursts.push(b);
+  while (bursts.length > MAX_BURSTS) bursts.shift();
+  return b;
+}
+
+/** 生イベントを1件記録する（判定はしない） */
+function rec(type, cls, detail, opts) {
+  const t = nowMs();
+  const b = currentBurst(t);
+  b.lastMs = t;
+  const e = { seq: ++seq, t: t, type: type, cls: cls, detail: detail };
+  if (opts) Object.assign(e, opts);
+  b.events.push(e);
+  let total = 0;
+  for (const x of bursts) total += x.events.length;
+  while (total > MAX_EVENTS && bursts.length > 1) { total -= bursts[0].events.length; bursts.shift(); }
+  queueRender();
+  return b;
+}
+
+/** 判定結果（トリガー）をバーストに付ける */
+function recTrigger(trg) {
+  const b = bursts[bursts.length - 1] || currentBurst(nowMs());
+  b.triggers.push(trg);
+  // このページ自身のボタン・入力欄の上での操作は、履歴には残すが
+  // 「リモコンの互換性」の集計からは外す（押した本人の操作でカウントが増えないように）
+  if (!trg.uiTarget) {
+    if (trg.side === "A") summary.a++;
+    else if (trg.side === "B") summary.b++;
+    else if (trg.reason === "unsupported") summary.unknown++;
+    else summary.ignored++;
+    showVerdict(trg);
+  }
+  queueRender();
+}
+
+// ── ポインタ経路：スコアアプリの生JSと同じ判定 ────────────────
+let ptDownX = -1, ptDownY = 0, ptDownTime = 0, ptDownTarget = null;
+let lastTriggerTime = 0;
+let pendingCancel = false;   // pointercancel後、開始位置が残ったままかどうか
+
+function pointerDown(e) {
+  // スコアアプリ側は clientX と時刻だけを覚える
+  ptDownX = e.clientX;
+  ptDownY = e.clientY;
+  ptDownTime = Date.now();
+  ptDownTarget = e.target;
+  trail.start(e.clientX, e.clientY, isUiTarget(e.target));
+}
+
+function pointerUp(e) {
+  if (ptDownX < 0) {
+    rec("pointerup", "p", "開始位置が無いため無視（pointerdownが来ていない）");
+    return;
+  }
+  const startX = ptDownX, startY = ptDownY;
+  const dx = e.clientX - startX;
+  const dy = e.clientY - startY;
+  const dt = Date.now() - ptDownTime;
+  const stale = pendingCancel;
+  ptDownX = -1;
+  pendingCancel = false;
+
+  const t = Date.now();
+  const w = window.innerWidth;
+  const ui = isUiTarget(ptDownTarget) || isUiTarget(e.target);
+
+  let trg;
+  if (t - lastTriggerTime < R.THROTTLE_MS) {
+    trg = { t: nowMs(), src: "pointer", side: null, reason: "throttle",
+            text: R.THROTTLE_MS + "ms以内の連続入力のため捨てられます", dx: dx, dy: dy, dt: dt, startX: startX };
+  } else if (Math.abs(dx) >= R.DRAG_MIN_PX && dt < R.DRAG_MAX_MS) {
+    trg = { t: nowMs(), src: "pointer", side: dx < 0 ? "B" : "A", kind: "drag",
+            text: (dx < 0 ? "左向き" : "右向き") + "ドラッグ " + Math.round(Math.abs(dx)) + "px",
+            dx: dx, dy: dy, dt: dt, startX: startX };
+    lastTriggerTime = t;
+  } else {
+    const cl = (w - R.CENTER_BAND) / 2, cr = cl + R.CENTER_BAND;
+    if (startX >= cl && startX <= cr) {
+      trg = { t: nowMs(), src: "pointer", side: null, reason: "center",
+              text: "中央" + R.CENTER_BAND + "px帯のタップのため無視されます",
+              dx: dx, dy: dy, dt: dt, startX: startX };
+    } else {
+      trg = { t: nowMs(), src: "pointer", side: startX < w / 2 ? "A" : "B", kind: "tap",
+              text: "タップ（押し始めX=" + Math.round(startX) + "px）"
+                    + (Math.abs(dx) >= R.DRAG_MIN_PX ? " ※横移動" + Math.round(Math.abs(dx)) + "pxだが"
+                       + dt + "msかかったためドラッグ扱いにならない" : ""),
+              dx: dx, dy: dy, dt: dt, startX: startX };
+      lastTriggerTime = t;
+    }
+  }
+  if (stale) trg.stale = true;
+  if (ui) trg.uiTarget = true;
+  if (dt >= LONG_PRESS_MS) trg.longPress = true;
+
+  trail.end(e.clientX, e.clientY, trg);
+  rec("pointerup", "p", fmtPointer(e) + " │ dx=" + Math.round(dx) + " dy=" + Math.round(dy) + " dt=" + dt + "ms");
+  recTrigger(trg);
+  sim.feedPointer(trg);
+}
+
+function isUiTarget(el) {
+  if (!el || !el.closest) return false;
+  return !!el.closest("header, .card, details, #verdict, #toast");
+}
+
+function fmtPointer(e) {
+  return "(" + Math.round(e.clientX) + "," + Math.round(e.clientY) + ") "
+       + (e.pointerType || "?") + (e.isPrimary === false ? " 副" : "")
+       + (e.button !== undefined && e.button !== 0 ? " btn" + e.button : "");
+}
+
+// ── キーボード経路 ──────────────────────────────────────────
+const keyDownAt = {};
+
+function onKeyDown(e) {
+  if (isTextInput(e.target)) return;       // 入力欄へのタイプは記録しない
+  const supported = R.KEYS.indexOf(e.key) >= 0;
+  if (supported || /^(Arrow|Page|Home|End)/.test(e.key) || e.key === " ") e.preventDefault();
+
+  const name = e.key === " " ? "Space" : e.key;
+  const info = "key=" + name + " code=" + (e.code || "-") + " keyCode=" + e.keyCode
+             + (e.repeat ? " ［キーリピート］" : "")
+             + (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey
+                ? " 修飾:" + [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta"].filter(Boolean).join("+")
+                : "");
+  rec("keydown", "k", info);
+  if (!e.repeat) keyDownAt[e.code || e.key] = Date.now();
+  flashKey(name, e.code, supported);
+
+  let trg;
+  if (!supported) {
+    trg = { t: nowMs(), src: "key", side: null, reason: "unsupported", key: name, code: e.code,
+            text: "「" + name + "」はスコアアプリが見ていないキーです" };
+  } else if (e.repeat) {
+    trg = { t: nowMs(), src: "key", side: null, reason: "repeat", key: name, code: e.code,
+            text: "キーリピートのため無視されます（押しっぱなしでは連打になりません）" };
+  } else {
+    trg = { t: nowMs(), src: "key", side: e.key === "ArrowLeft" ? "A" : "B", kind: "key",
+            key: name, code: e.code, text: name + " → " + (e.key === "ArrowLeft" ? "Aサイド" : "Bサイド") };
+  }
+  recTrigger(trg);
+  sim.feedKey(trg, e.key);
+}
+
+function onKeyUp(e) {
+  if (isTextInput(e.target)) return;
+  const k = e.code || e.key;
+  const held = keyDownAt[k] ? Date.now() - keyDownAt[k] : null;
+  delete keyDownAt[k];
+  rec("keyup", "k", "key=" + (e.key === " " ? "Space" : e.key)
+      + (held !== null ? " 押していた時間=" + held + "ms" + (held >= LONG_PRESS_MS ? "［長押し］" : "") : ""));
+}
+
+function isTextInput(el) {
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
+}
+
+function flashKey(name, code, supported) {
+  const el = document.getElementById("keyOverlay");
+  el.innerHTML = "";
+  const main = document.createTextNode(name);
+  el.appendChild(main);
+  const sub = document.createElement("span");
+  sub.className = "code";
+  sub.textContent = (code || "-") + (supported ? "" : " ／ スコアアプリは未対応");
+  el.appendChild(sub);
+  el.style.color = supported ? (name === "ArrowLeft" ? "var(--a)" : "var(--b)") : "var(--ng)";
+  el.classList.remove("show");
+  void el.offsetWidth;
+  el.classList.add("show");
+  clearTimeout(flashKey._tm);
+  flashKey._tm = setTimeout(function () { el.classList.remove("show"); }, 900);
+}
+
+// ── イベント登録 ────────────────────────────────────────────
+// スコアアプリは document 全体で拾っているので、同じく document で拾う。
+const hasPointer = typeof window.PointerEvent === "function";
+
+if (hasPointer) {
+  document.addEventListener("pointerdown", function (e) {
+    rec("pointerdown", "p", fmtPointer(e));
+    pointerDown(e);
+  }, true);
+  document.addEventListener("pointermove", function (e) {
+    if (ptDownX < 0) return;                 // 押している間だけ軌跡を取る
+    trail.move(e.clientX, e.clientY);
+    recMove("pointermove", "p", e);
+  }, true);
+  document.addEventListener("pointerup", function (e) { pointerUp(e); }, true);
+  document.addEventListener("pointercancel", function (e) {
+    rec("pointercancel", "p", fmtPointer(e)
+        + " │ スコアアプリは開始位置を戻さないため、次の入力で誤判定になる可能性があります");
+    if (ptDownX >= 0) pendingCancel = true;  // あえてリセットしない（本体と同じ挙動）
+    trail.cancel();
+  }, true);
+} else {
+  // PointerEvent非対応の古い環境向け。mouse/touchから同じ判定を作る。
+  document.addEventListener("mousedown", function (e) { pointerDown(e); }, true);
+  document.addEventListener("mouseup",   function (e) { pointerUp(e); }, true);
+}
+
+// mouse / touch / click / wheel は「記録だけ」する（判定には使わない＝二重入力を防ぐ）
+["mousedown", "mouseup", "click", "dblclick", "contextmenu"].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    rec(type, type === "click" || type === "dblclick" ? "o" : "m",
+        "(" + Math.round(e.clientX) + "," + Math.round(e.clientY) + ")"
+        + (e.button ? " btn" + e.button : "")
+        + (type === "click" ? " │ スコアアプリは click を使っていません" : ""));
+  }, true);
+});
+document.addEventListener("mousemove", function (e) {
+  if (ptDownX < 0) return;
+  if (!hasPointer) trail.move(e.clientX, e.clientY);  // PointerEvent非対応環境での軌跡
+  recMove("mousemove", "m", e);
+}, true);
+
+["touchstart", "touchend", "touchcancel"].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    const tl = e.changedTouches && e.changedTouches[0];
+    rec(type, "tch", (tl ? "(" + Math.round(tl.clientX) + "," + Math.round(tl.clientY) + ")" : "")
+        + " 指の数=" + (e.touches ? e.touches.length : "?"));
+  }, true);
+});
+document.addEventListener("touchmove", function (e) {
+  const tl = e.changedTouches && e.changedTouches[0];
+  if (!tl) return;
+  recMove("touchmove", "tch", tl);
+}, { capture: true, passive: true });
+
+document.addEventListener("wheel", function (e) {
+  rec("wheel", "o", "dx=" + Math.round(e.deltaX) + " dy=" + Math.round(e.deltaY)
+      + " mode=" + e.deltaMode + " │ スコアアプリは wheel を使っていません");
+}, { capture: true, passive: true });
+
+window.addEventListener("keydown", onKeyDown, true);
+window.addEventListener("keyup", onKeyUp, true);
+
+// move系は件数が多いので間引いて記録する（最後の1件は必ず残す）
+const moveAcc = {};
+function recMove(type, cls, e) {
+  const t = nowMs();
+  const a = moveAcc[type] || (moveAcc[type] = { n: 0, lastRec: -999 });
+  a.n++;
+  if (t - a.lastRec < 80) return;
+  a.lastRec = t;
+  rec(type, cls, "(" + Math.round(e.clientX) + "," + Math.round(e.clientY) + ") ［移動 計" + a.n + "回］");
+}
+// 1操作が終わったら移動カウンタを戻す
+function resetMoveAcc() { for (const k in moveAcc) moveAcc[k] = { n: 0, lastRec: -999 }; }
+
+// ── 軌跡の描画 ──────────────────────────────────────────────
+const cv = document.getElementById("cv");
+// canvasが使えない環境でも、記録・判定・履歴は動かし続ける（描画だけ諦める）
+let ctx = null;
+try { ctx = cv.getContext("2d"); } catch (e) { ctx = null; }
+const stage = document.getElementById("stage");
+let trails = [];      // 確定した軌跡
+let dpr = 1;
+
+const trail = {
+  cur: null,
+  suppressed: false,
+  start: function (x, y, suppressed) {
+    this.suppressed = !!suppressed;          // このページのUI上の操作は描かない
+    this.cur = this.suppressed ? null : { pts: [[x, y]], trg: null };
+    drawAll();
+  },
+  move: function (x, y) {
+    if (!this.cur) return;
+    const p = this.cur.pts, last = p[p.length - 1];
+    if (Math.abs(x - last[0]) + Math.abs(y - last[1]) < 2) return;
+    p.push([x, y]);
+    if (p.length > 400) p.splice(0, p.length - 400);
+    drawAll();
+  },
+  end: function (x, y, trg) {
+    if (this.suppressed) { this.suppressed = false; this.cur = null; resetMoveAcc(); return; }
+    if (!this.cur) this.cur = { pts: [[x, y]] };
+    this.cur.pts.push([x, y]);
+    this.cur.trg = trg;
+    trails.push(this.cur);
+    while (trails.length > TRAIL_KEEP) trails.shift();
+    this.cur = null;
+    resetMoveAcc();
+    drawAll();
+  },
+  cancel: function () { this.cur = null; drawAll(); },
+  clear: function () { trails = []; this.cur = null; drawAll(); },
+};
+
+function resize() {
+  if (!ctx) return;
+  dpr = window.devicePixelRatio || 1;
+  const r = stage.getBoundingClientRect();
+  cv.width = Math.max(1, Math.round(r.width * dpr));
+  cv.height = Math.max(1, Math.round(r.height * dpr));
+  drawAll();
+}
+
+function drawAll() {
+  if (!ctx) return;
+  const r = stage.getBoundingClientRect();
+  const W = r.width, H = r.height;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  // 中央帯と左右の境目（ウィンドウ幅基準→このエリアの座標へ）
+  const w = window.innerWidth;
+  const mid = w / 2 - r.left;
+  const cl = (w - R.CENTER_BAND) / 2 - r.left;
+  ctx.fillStyle = "rgba(255,193,77,.07)";
+  ctx.fillRect(cl, 0, R.CENTER_BAND, H);
+  ctx.strokeStyle = "rgba(255,193,77,.45)";
+  ctx.lineWidth = 1; ctx.setLineDash([5, 5]);
+  ctx.beginPath(); ctx.moveTo(cl, 0); ctx.lineTo(cl, H);
+  ctx.moveTo(cl + R.CENTER_BAND, 0); ctx.lineTo(cl + R.CENTER_BAND, H); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = "rgba(147,161,181,.5)";
+  ctx.beginPath(); ctx.moveTo(mid, 0); ctx.lineTo(mid, H); ctx.stroke();
+
+  // 左右の色づけ（うっすら）
+  ctx.fillStyle = "rgba(255,90,110,.045)"; ctx.fillRect(0, 0, mid, H);
+  ctx.fillStyle = "rgba(77,155,255,.045)"; ctx.fillRect(mid, 0, W - mid, H);
+
+  const all = trails.concat(trail.cur ? [trail.cur] : []);
+  all.forEach(function (tr, i) {
+    const fresh = (i === all.length - 1);
+    const alpha = fresh ? 1 : 0.18 + 0.5 * (i / Math.max(1, all.length - 1));
+    const side = tr.trg && tr.trg.side;
+    const col = side === "A" ? "255,90,110" : side === "B" ? "77,155,255" : "255,193,77";
+    const pts = tr.pts;
+
+    ctx.strokeStyle = "rgba(" + col + "," + alpha + ")";
+    ctx.lineWidth = fresh ? 3 : 2;
+    ctx.lineJoin = ctx.lineCap = "round";
+    ctx.beginPath();
+    for (let j = 0; j < pts.length; j++) {
+      const x = pts[j][0] - r.left, y = pts[j][1] - r.top;
+      if (j === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    const s = pts[0], e = pts[pts.length - 1];
+    // 開始位置（白い輪）
+    ctx.strokeStyle = "rgba(232,237,244," + alpha + ")";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(s[0] - r.left, s[1] - r.top, 9, 0, 6.2832); ctx.stroke();
+    // 終了位置（塗り）
+    ctx.fillStyle = "rgba(" + col + "," + alpha + ")";
+    ctx.beginPath(); ctx.arc(e[0] - r.left, e[1] - r.top, 6, 0, 6.2832); ctx.fill();
+
+    if (fresh && tr.trg) {
+      const txt = (side ? side + "サイド" : "無視")
+                + " / dx" + (tr.trg.dx >= 0 ? "+" : "") + Math.round(tr.trg.dx)
+                + " dy" + (tr.trg.dy >= 0 ? "+" : "") + Math.round(tr.trg.dy)
+                + " / " + tr.trg.dt + "ms";
+      ctx.font = "600 12px -apple-system, sans-serif";
+      ctx.textAlign = "left";
+      let tx = e[0] - r.left + 12, ty = e[1] - r.top + 4;
+      const tw = ctx.measureText(txt).width;
+      if (tx + tw > W - 6) tx = Math.max(6, e[0] - r.left - 12 - tw);
+      ctx.fillStyle = "rgba(12,16,22,.85)";
+      ctx.fillRect(tx - 4, ty - 12, tw + 8, 17);
+      ctx.fillStyle = "rgba(" + col + ",1)";
+      ctx.fillText(txt, tx, ty);
+    }
+  });
+
+  document.getElementById("stageHint").style.display = all.length ? "none" : "flex";
+}
+
+window.addEventListener("resize", resize);
+window.addEventListener("orientationchange", function () { setTimeout(resize, 300); });
+// 初回の resize() はスクリプト末尾で呼ぶ（描画で失敗しても判定・模擬テストは動くように）
+
+// ── 判定の表示 ──────────────────────────────────────────────
+function showVerdict(trg) {
+  const main = document.getElementById("vMain");
+  const sub = document.getElementById("vSub");
+  if (trg.side) {
+    main.className = "big " + (trg.side === "A" ? "v-a" : "v-b");
+    main.textContent = "✅ " + trg.side + "サイドの入力として認識されます"
+                     + (trg.side === "A" ? "（左・赤）" : "（右・青）");
+  } else if (trg.reason === "unsupported") {
+    main.className = "big v-ng";
+    main.textContent = "❌ スコアアプリは反応しません";
+  } else {
+    main.className = "big v-warn";
+    main.textContent = "⚠ この入力は無視されます";
+  }
+  const extra = [];
+  if (trg.longPress) extra.push("長押し（" + trg.dt + "ms）");
+  if (trg.stale) extra.push("直前の pointercancel の影響で開始位置がずれている可能性");
+  if (trg.uiTarget) extra.push("このページの操作UI上での入力");
+  sub.textContent = trg.text + (extra.length ? " ／ " + extra.join(" ／ ") : "");
+}
+
+// ── スコアアプリ 模擬テスト ─────────────────────────────────
+// 生イベントの記録とは完全に分離し、上の判定を通ったトリガーだけを食わせる。
+const sim = {
+  waitingServe: true, scoreA: 0, scoreB: 0, serving: null,
+  undoStack: [], modalOpen: false,
+  inputAvailableAt: 0, lastUiAt: 0,
+  // ポインタ経路のカウンタ（スコアアプリの _btConsecCount 相当）
+  consec: 0, lastSide: "", lastTime: 0, timer: null, pendingLabel: "",
+  // キー経路のカウンタ（キーごとに独立。_tapCounts 相当）
+  keyCount: {}, keyTimer: {},
+  log: [],
+
+  reset: function (grace) {
+    clearTimeout(this.timer); this.timer = null;
+    for (const k in this.keyTimer) clearTimeout(this.keyTimer[k]);
+    this.keyTimer = {}; this.keyCount = {};
+    this.waitingServe = true; this.scoreA = 0; this.scoreB = 0; this.serving = null;
+    this.undoStack = []; this.consec = 0; this.lastSide = ""; this.lastTime = 0;
+    this.pendingLabel = ""; this.modalOpen = false;
+    this.inputAvailableAt = grace ? Date.now() + R.RESET_GRACE_MS : 0;
+    document.getElementById("simModal").hidden = true;
+    this.say("リセットしました（" + (grace ? R.RESET_GRACE_MS + "msは入力を受け付けません" : "初期化") + "）");
+    this.render();
+  },
+
+  say: function (msg) {
+    this.log.unshift({ t: nowMs(), msg: msg });
+    if (this.log.length > 40) this.log.pop();
+    this.render();
+  },
+
+  blocked: function () {
+    if (this.modalOpen) return "ダイアログ表示中のため無視";
+    if (Date.now() < this.inputAvailableAt) return "リセット直後の猶予中のため無視";
+    return null;
+  },
+
+  // ポインタ経路：_checkBtTrigger() と同じ流れ
+  feedPointer: function (trg) {
+    if (!trg.side) return;
+    const b = this.blocked();
+    if (b) { this.say("ポインタ入力(" + trg.side + ")：" + b); return; }
+    if (trg.uiTarget || Date.now() - this.lastUiAt < R.UI_IGNORE_MS) {
+      // 本体（_checkBtTrigger）はここで _lastUiInteractionAt を更新しないので、
+      // こちらも更新しない。更新すると無視される時間が延び続けてしまう。
+      this.say("ポインタ入力(" + trg.side + ")：UI操作直後（" + R.UI_IGNORE_MS + "ms）のため無視");
+      return;
+    }
+    const t = Date.now();
+    if (t - this.lastTime < R.MULTI_TAP_MS && trg.side === this.lastSide) this.consec++;
+    else this.consec = 1;
+    this.lastTime = t; this.lastSide = trg.side;
+    clearTimeout(this.timer);
+
+    const self = this;
+    if (this.consec >= 3) {
+      this.pendingLabel = "3連打 → リセット（確定まで" + R.MULTI_TAP_MS + "ms待機）";
+      this.timer = setTimeout(function () { self.consec = 0; self.pendingLabel = ""; self.doReset(); }, R.MULTI_TAP_MS);
+    } else if (this.waitingServe) {
+      this.pendingLabel = "";
+      if (this.consec === 1) this.startServe(trg.side, "ポインタ");  // 即時（本体と同じ）
+    } else if (this.consec === 2) {
+      this.pendingLabel = "2連打 → 取り消し(UNDO)（確定まで" + R.MULTI_TAP_MS + "ms待機）";
+      this.timer = setTimeout(function () { self.consec = 0; self.pendingLabel = ""; self.doUndo("ポインタ"); }, R.MULTI_TAP_MS);
+    } else {
+      this.pendingLabel = trg.side + "サイドへ加点（確定まで" + R.MULTI_TAP_MS + "ms待機）";
+      const side = trg.side;
+      this.timer = setTimeout(function () { self.consec = 0; self.pendingLabel = ""; self.addPoint(side, "ポインタ"); }, R.MULTI_TAP_MS);
+    }
+    this.render();
+  },
+
+  // キー経路：_handleKeyEvent() と同じ流れ（キーごとに独立したカウンタ）
+  feedKey: function (trg, rawKey) {
+    if (!trg.side) return;
+    const b = this.blocked();
+    if (b) { this.say("キー入力(" + trg.key + ")：" + b); return; }
+    const k = rawKey;
+    const self = this;
+    const count = (this.keyCount[k] || 0) + 1;
+    this.keyCount[k] = count;
+    clearTimeout(this.keyTimer[k]);
+
+    if (count >= 3) {
+      this.pendingLabel = trg.key + " 3連打 → リセット";
+      this.keyTimer[k] = setTimeout(function () {
+        self.keyCount[k] = 0; self.pendingLabel = "";
+        if (!self.waitingServe) self.doReset();
+        else self.say("サーブ選択待ちのためリセットしません（本体と同じ）");
+      }, R.MULTI_TAP_MS);
+    } else if (count === 2) {
+      this.pendingLabel = trg.key + " 2連打 → 取り消し(UNDO)";
+      this.keyTimer[k] = setTimeout(function () {
+        self.keyCount[k] = 0; self.pendingLabel = ""; self.doUndo("キー");
+      }, R.MULTI_TAP_MS);
+    } else {
+      this.pendingLabel = trg.key + " → " + trg.side + "サイド（確定まで" + R.MULTI_TAP_MS + "ms待機）";
+      this.keyTimer[k] = setTimeout(function () {
+        self.keyCount[k] = 0; self.pendingLabel = "";
+        if (self.waitingServe) self.startServe(trg.side, "キー");
+        else self.addPoint(trg.side, "キー");
+      }, R.MULTI_TAP_MS);
+    }
+    this.render();
+  },
+
+  startServe: function (side, via) {
+    if (Date.now() < this.inputAvailableAt) return;
+    if (Date.now() - this.lastUiAt < R.UI_IGNORE_MS) return;
+    this.lastUiAt = Date.now();
+    this.waitingServe = false; this.serving = side;
+    this.say(via + "：" + side + "サイドのサーブで試合開始");
+    this.render();
+  },
+
+  addPoint: function (side, via) {
+    if (this.waitingServe) { this.say(via + "：サーブ選択待ちのため加点されません"); return; }
+    if (Date.now() < this.inputAvailableAt) { this.say(via + "：猶予中のため加点されません"); return; }
+    this.undoStack.push({ a: this.scoreA, b: this.scoreB, s: this.serving, w: this.waitingServe });
+    if (side === "A") this.scoreA++; else this.scoreB++;
+    this.serving = side;
+    this.say(via + "：" + side + "サイドに加点 → " + this.scoreA + " - " + this.scoreB);
+    this.render();
+  },
+
+  doUndo: function (via) {
+    if (!this.undoStack.length) { this.say(via + "：取り消す履歴がありません"); return; }
+    const s = this.undoStack.pop();
+    this.scoreA = s.a; this.scoreB = s.b; this.serving = s.s; this.waitingServe = s.w;
+    this.say(via + "：取り消し(UNDO) → " + this.scoreA + " - " + this.scoreB);
+    this.render();
+  },
+
+  doReset: function () {
+    this.modalOpen = true;
+    document.getElementById("simModal").hidden = false;
+    this.say("リセット確認ダイアログを表示（この間の入力はすべて無視されます）");
+    this.render();
+  },
+
+  render: function () {
+    document.getElementById("simA").textContent = this.scoreA;
+    document.getElementById("simB").textContent = this.scoreB;
+    document.getElementById("simServeA").textContent = this.serving === "A" ? "🏸 サーブ" : "";
+    document.getElementById("simServeB").textContent = this.serving === "B" ? "🏸 サーブ" : "";
+    document.getElementById("simState").textContent =
+      "状態: " + (this.modalOpen ? "ダイアログ表示中（入力無視）"
+                 : this.waitingServe ? "サーブ選択待ち（最初の入力でサーブ側が決まる）"
+                 : "試合中（1回=加点／2回=取消／3回=リセット）");
+    document.getElementById("simPending").textContent = this.pendingLabel ? "⏳ " + this.pendingLabel : "";
+    const lg = document.getElementById("simLog");
+    lg.innerHTML = "";
+    for (const r of this.log) {
+      const d = document.createElement("div");
+      d.className = "row";
+      d.innerHTML = "<b>" + fmtT(r.t) + "</b> " + esc(r.msg);
+      lg.appendChild(d);
+    }
+  },
+};
+
+document.getElementById("btnSimReset").addEventListener("click", function () { sim.reset(false); });
+document.getElementById("btnSimSkipServe").addEventListener("click", function () {
+  sim.waitingServe = false; sim.serving = sim.serving || "A";
+  sim.say("サーブ選択を飛ばしました（試合中の状態にしました）");
+});
+document.getElementById("btnModalOk").addEventListener("click", function () {
+  sim.modalOpen = false; sim.reset(true);
+});
+document.getElementById("btnModalCancel").addEventListener("click", function () {
+  sim.modalOpen = false;
+  document.getElementById("simModal").hidden = true;
+  sim.lastUiAt = Date.now();
+  sim.say("リセットをキャンセル（閉じた後" + R.UI_IGNORE_MS + "msは入力を無視）");
+});
+
+// ── 履歴・サマリーの描画 ────────────────────────────────────
+function queueRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(function () { renderQueued = false; renderHistory(); renderSummary(); });
+}
+
+function fmtT(ms) {
+  return (ms / 1000).toFixed(2) + "s";
+}
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+  });
+}
+
+function burstVerdict(b) {
+  const sides = b.triggers.filter(function (t) { return t.side; });
+  if (sides.length === 0) {
+    if (!b.triggers.length) return { cls: "v-dim", txt: "判定対象なし" };
+    const t = b.triggers[b.triggers.length - 1];
+    return { cls: t.reason === "unsupported" ? "v-ng" : "v-warn",
+             txt: (t.reason === "unsupported" ? "❌ 未対応" : "⚠ 無視") + "：" + t.text };
+  }
+  const uniq = [];
+  for (const t of sides) if (uniq.indexOf(t.side) < 0) uniq.push(t.side);
+  const head = sides.length > 1 ? "（" + sides.length + "回）" : "";
+  if (uniq.length > 1) {
+    return { cls: "v-warn", txt: "⚠ 1操作でA・B両方" + head + "：" + sides.map(function (t) { return t.side; }).join("→") };
+  }
+  return { cls: uniq[0] === "A" ? "v-a" : "v-b",
+           txt: "✅ " + uniq[0] + "サイド" + head + "：" + sides[0].text };
+}
+
+function renderHistory() {
+  const host = document.getElementById("history");
+  if (!bursts.length) { host.innerHTML = '<div class="v-dim" style="font-size:12px">まだ記録がありません。</div>'; return; }
+  const frag = document.createDocumentFragment();
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    const b = bursts[i];
+    const el = document.createElement("div");
+    el.className = "burst";
+    const v = burstVerdict(b);
+
+    const head = document.createElement("div");
+    head.className = "burst-head";
+    head.innerHTML = '<span class="idx">#' + b.index + " / " + fmtT(b.startMs) + '</span>'
+                   + '<span class="vd ' + v.cls + '">' + esc(v.txt) + "</span>"
+                   + '<span class="cnt">イベント' + b.events.length + "件</span>";
+    const nameIn = document.createElement("input");
+    nameIn.type = "text";
+    nameIn.placeholder = "押したボタン名（任意）";
+    nameIn.value = b.label;
+    nameIn.autocomplete = "off";
+    nameIn.addEventListener("input", function () { b.label = nameIn.value; });
+    head.appendChild(nameIn);
+    el.appendChild(head);
+
+    const body = document.createElement("div");
+    body.className = "burst-evts";
+    for (const e of b.events) {
+      const row = document.createElement("div");
+      row.className = "evt " + e.cls;
+      row.innerHTML = '<span class="t">' + fmtT(e.t) + '</span>'
+                    + '<span class="n">' + esc(e.type) + "</span>"
+                    + '<span class="d">' + esc(e.detail) + "</span>";
+      body.appendChild(row);
+    }
+    for (const t of b.triggers) {
+      const row = document.createElement("div");
+      row.className = "evt o";
+      row.innerHTML = '<span class="t">' + fmtT(t.t) + '</span>'
+                    + '<span class="n">→ 判定</span>'
+                    + '<span class="d">'
+                    + (t.side ? '<span class="trg">' + t.side + "サイド</span> " : '<span class="ign">無視</span> ')
+                    + esc(t.text) + "</span>";
+      body.appendChild(row);
+    }
+    el.appendChild(body);
+    frag.appendChild(el);
+  }
+  host.innerHTML = "";
+  host.appendChild(frag);
+}
+
+function renderSummary() {
+  document.getElementById("cntA").textContent = summary.a;
+  document.getElementById("cntB").textContent = summary.b;
+  document.getElementById("cntIgnored").textContent = summary.ignored;
+  document.getElementById("cntUnknown").textContent = summary.unknown;
+
+  const el = document.getElementById("sumOverall");
+  const total = summary.a + summary.b + summary.ignored + summary.unknown;
+  if (!total) { el.className = "v-dim"; el.textContent = "まだ入力がありません。"; return; }
+
+  if (summary.a > 0 && summary.b > 0) {
+    el.className = "";
+    el.innerHTML = '<span class="v-ok" style="color:var(--ok)">✅ このリモコンは使用できます。</span>'
+      + "<br>A・B 両方の入力が出せています。得点加算・取り消し・リセットが操作できます。"
+      + (summary.ignored ? "<br><span class='v-warn'>無視された入力が" + summary.ignored
+         + "件あります。中央帯でのタップや、連続が速すぎる入力が含まれている可能性があります。</span>" : "");
+  } else if (summary.a > 0 || summary.b > 0) {
+    el.className = "";
+    el.innerHTML = '<span class="v-warn">⚠ 片側（' + (summary.a > 0 ? "A" : "B")
+      + "サイド）の入力しか確認できていません。</span>"
+      + "<br>もう一方のボタンも押してみてください。片側しか出ない場合、得点は数えられますが左右の打ち分けができません。";
+  } else {
+    el.className = "";
+    el.innerHTML = '<span class="v-ng">❌ スコアアプリが認識できる入力が1件もありません。</span>'
+      + "<br>このリモコンは、別のモード（iPhone/Android/カメラ シャッター等）に切り替えると認識できる場合があります。"
+      + "切り替えた後、もう一度お試しください。";
+  }
+}
+
+// ── 環境情報・出力 ──────────────────────────────────────────
+function env() {
+  const n = navigator;
+  let tz = "";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch (e) {}
+  return {
+    userAgent: n.userAgent,
+    platform: n.platform || null,
+    language: n.language || null,
+    timeZone: tz || null,
+    maxTouchPoints: n.maxTouchPoints,
+    pointerEventSupported: hasPointer,
+    touchEventSupported: "ontouchstart" in window,
+    screen: { width: screen.width, height: screen.height,
+              availWidth: screen.availWidth, availHeight: screen.availHeight,
+              orientation: (screen.orientation && screen.orientation.type) || null },
+    window: { innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+              devicePixelRatio: window.devicePixelRatio },
+    standalone: window.matchMedia ? window.matchMedia("(display-mode: standalone)").matches : null,
+  };
+}
+
+function buildReport() {
+  return {
+    schema: "badminton-score/remote-check/1",
+    generatedAt: new Date().toISOString(),
+    device: {
+      name: document.getElementById("devName").value.trim() || null,
+      note: document.getElementById("devNote").value.trim() || null,
+    },
+    environment: env(),
+    appRules: R,
+    summary: {
+      recognizedA: summary.a, recognizedB: summary.b,
+      ignored: summary.ignored, unsupported: summary.unknown,
+      usable: summary.a > 0 && summary.b > 0,
+    },
+    bursts: bursts.map(function (b) {
+      return {
+        index: b.index, label: b.label || null,
+        startMs: b.startMs, verdict: burstVerdict(b).txt,
+        events: b.events.map(function (e) { return { t: e.t, type: e.type, detail: e.detail }; }),
+        triggers: b.triggers,
+      };
+    }),
+    simulatorLog: sim.log.slice().reverse(),
+  };
+}
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast._tm);
+  toast._tm = setTimeout(function () { t.classList.remove("show"); }, 2200);
+}
+
+function fileName() {
+  const d = new Date();
+  const p = function (x) { return String(x).padStart(2, "0"); };
+  const name = (document.getElementById("devName").value.trim() || "remote")
+    .replace(/[^0-9A-Za-z_\-]+/g, "_").slice(0, 32);
+  return "remote-check_" + name + "_" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate())
+       + "-" + p(d.getHours()) + p(d.getMinutes()) + ".json";
+}
+
+document.getElementById("btnSave").addEventListener("click", function () {
+  const blob = new Blob([JSON.stringify(buildReport(), null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = fileName();
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  toast("JSONを保存しました");
+  sim.lastUiAt = Date.now();
+});
+
+document.getElementById("btnCopy").addEventListener("click", function () {
+  const text = JSON.stringify(buildReport(), null, 2);
+  sim.lastUiAt = Date.now();
+  function fallback() {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;top:-9999px;left:0";
+    document.body.appendChild(ta);
+    ta.focus(); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    ta.remove();
+    toast(ok ? "診断結果をコピーしました" : "コピーできませんでした。JSON保存をお使いください");
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () {
+      toast("診断結果をコピーしました");
+    }, fallback);
+  } else {
+    fallback();
+  }
+});
+
+document.getElementById("btnClear").addEventListener("click", function () {
+  bursts.length = 0;
+  summary.a = summary.b = summary.ignored = summary.unknown = 0;
+  seq = 0;
+  resetMoveAcc();
+  trail.clear();
+  sim.log.length = 0;
+  sim.reset(false);
+  document.getElementById("vMain").className = "big v-dim";
+  document.getElementById("vMain").textContent = "下の黒いエリアでリモコンのボタンを押してください";
+  document.getElementById("vSub").textContent = "キー入力・タップ・ドラッグのどれでも検出します。";
+  queueRender();
+  toast("記録を消去しました");
+  sim.lastUiAt = Date.now();
+});
+
+// 入力欄を触った直後は模擬テストの入力を無視する（本体のUI操作と同じ扱い）
+["devName", "devNote"].forEach(function (id) {
+  document.getElementById(id).addEventListener("focus", function () { sim.lastUiAt = Date.now(); });
+});
+
+sim.render();
+renderSummary();
+try { resize(); } catch (e) { /* 描画が使えなくても記録・判定は続ける */ }
+
+})();
+</script>
+</body>
+</html>
