@@ -70,6 +70,19 @@ h1 { font-size: 17px; }
   display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;
 }
 .device-row input { flex: 1 1 180px; }
+.hint-row { margin-top: 8px; font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+
+/* 検出パターン */
+.pat { display: flex; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.pat:last-child { border-bottom: none; }
+.pat .p-n {
+  font-size: 11px; color: var(--dim); background: #141922; border: 1px solid var(--line);
+  border-radius: 10px; padding: 1px 7px; white-space: nowrap;
+}
+.pat .p-body { min-width: 0; }
+.pat .p-shape { font-size: 13px; font-weight: 600; color: var(--fg); }
+.pat .p-hand { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+.pat .p-label { font-size: 11px; color: #7fd1ff; margin-top: 2px; }
 
 /* ── 判定ストリップ ───────────────────────────────────────── */
 #verdict {
@@ -246,9 +259,14 @@ details[open] > summary::before { content: "▾ "; }
     <input type="text" id="devNote" placeholder="メモ（任意：押したボタンの位置など）" autocomplete="off">
   </div>
   <div class="device-row">
-    <button class="primary" id="btnCopy">📋 診断結果をコピー</button>
+    <button class="primary" id="btnShare">📤 結果を送る</button>
+    <button id="btnCopy">📋 コピー</button>
     <button id="btnSave">💾 JSON保存</button>
     <button class="danger" id="btnClear">🗑 記録を消去</button>
+  </div>
+  <div class="hint-row">
+    試し終わったら「結果を送る」を押すと、LINE・メールなどお好きな方法で結果を送れます。
+    送られた内容をもとに、このリモコンへの対応を検討します。
   </div>
 </header>
 
@@ -312,6 +330,11 @@ details[open] > summary::before { content: "▾ "; }
       <div class="sum-cell"><div class="k">未対応の入力</div><div class="v v-ng" id="cntUnknown">0</div></div>
     </div>
     <div id="sumOverall" class="v-dim">まだ入力がありません。</div>
+  </div>
+
+  <div class="card">
+    <h2>検出されたパターン <span class="note">このリモコンが出している入力の形と、アプリでの扱い</span></h2>
+    <div id="patterns" class="v-dim" style="font-size:12px">まだ入力がありません。</div>
   </div>
 
 </div>
@@ -465,6 +488,11 @@ function pointerUp(e) {
   const w = window.innerWidth;
   const ui = isUiTarget(ptDownTarget) || isUiTarget(e.target);
 
+  // 押し始めた位置が画面のどこか（アプリの判定とは別に、入力の「形」として記録する）
+  const bandL = (w - R.CENTER_BAND) / 2, bandR = bandL + R.CENTER_BAND;
+  const zone = (startX >= bandL && startX <= bandR) ? "center"
+             : (startX < w / 2 ? "left" : "right");
+
   let trg;
   if (t - lastTriggerTime < R.THROTTLE_MS) {
     trg = { t: nowMs(), src: "pointer", side: null, reason: "throttle",
@@ -489,6 +517,7 @@ function pointerUp(e) {
       lastTriggerTime = t;
     }
   }
+  trg.zone = zone;
   if (stale) trg.stale = true;
   if (ui) trg.uiTarget = true;
   if (dt >= LONG_PRESS_MS) trg.longPress = true;
@@ -978,7 +1007,78 @@ document.getElementById("btnModalCancel").addEventListener("click", function () 
 function queueRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(function () { renderQueued = false; renderHistory(); renderSummary(); });
+  requestAnimationFrame(function () {
+    renderQueued = false;
+    renderHistory(); renderSummary(); renderPatterns();
+  });
+}
+
+function renderPatterns() {
+  const host = document.getElementById("patterns");
+  const rows = patternTable();
+  if (!rows.length) {
+    host.className = "v-dim"; host.style.fontSize = "12px";
+    host.textContent = "まだ入力がありません。";
+    return;
+  }
+  host.className = ""; host.style.fontSize = "";
+  host.innerHTML = "";
+  for (const r of rows) {
+    const el = document.createElement("div");
+    el.className = "pat";
+    const ok = /サイドとして/.test(r.handling);
+    const warn = /両方に反応/.test(r.handling);
+    el.innerHTML = '<span class="p-n">' + r.count + "回</span>"
+      + '<span class="p-body">'
+      + '<span class="p-shape">' + esc(r.pattern) + "</span>"
+      + '<span class="p-hand ' + (warn ? "v-warn" : ok ? "" : "v-ng") + '" style="display:block">'
+      + (ok ? "→ " : warn ? "⚠ " : "✖ ") + esc(r.handling) + "</span>"
+      + (r.labels.length ? '<span class="p-label" style="display:block">ボタン名: '
+          + esc(r.labels.join(" / ")) + "</span>" : "")
+      + "</span>";
+    host.appendChild(el);
+  }
+}
+
+/** 報告用の要約テキスト（メッセージに貼れる長さに収める） */
+function summaryText() {
+  const name = document.getElementById("devName").value.trim();
+  const note = document.getElementById("devNote").value.trim();
+  const e = env();
+  const total = summary.a + summary.b + summary.ignored + summary.unknown;
+  const L = [];
+  L.push("【バドミントンスコア リモコン動作確認】");
+  L.push("商品名・型番: " + (name || "（未記入）"));
+  if (note) L.push("メモ: " + note);
+  L.push("");
+  L.push("■ 判定: " + (summary.a > 0 && summary.b > 0 ? "使用できます（A・B両方OK）"
+    : (summary.a > 0 || summary.b > 0) ? "片側のみ（" + (summary.a > 0 ? "A" : "B") + "サイドだけ反応）"
+    : total ? "認識できる入力なし" : "入力の記録なし"));
+  L.push("　Aとして " + summary.a + "回 / Bとして " + summary.b + "回 / 無視 "
+    + summary.ignored + "回 / 未対応 " + summary.unknown + "回");
+  L.push("");
+  const rows = patternTable();
+  if (rows.length) {
+    L.push("■ 検出されたパターン");
+    for (const r of rows) {
+      L.push("・" + r.pattern + "（" + r.count + "回）"
+        + (r.labels.length ? "［" + r.labels.join(" / ") + "］" : ""));
+      L.push("　→ " + r.handling);
+    }
+    L.push("");
+  }
+  L.push("■ 環境");
+  L.push("　" + e.userAgent);
+  L.push("　画面 " + e.screen.width + "x" + e.screen.height
+    + " / 表示 " + e.window.innerWidth + "x" + e.window.innerHeight
+    + " / 倍率 " + e.window.devicePixelRatio);
+  L.push("　タッチ点数 " + (typeof e.maxTouchPoints === "number" ? e.maxTouchPoints : "不明")
+    + " / PointerEvent " + (e.pointerEventSupported ? "対応" : "非対応")
+    + (e.standalone ? " / ホーム画面から起動" : ""));
+  L.push("　" + new Date().toLocaleString("ja-JP"));
+  L.push("");
+  L.push("※ 詳しい記録が必要な場合は、ページの「JSON保存」で全イベントを保存できます。");
+  return L.join("\n");
 }
 
 function fmtT(ms) {
@@ -988,6 +1088,73 @@ function esc(s) {
   return String(s).replace(/[&<>"]/g, function (c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
   });
+}
+
+// ── 入力パターンの判定 ──────────────────────────────────────
+// 「どんな形の入力か」をアプリの判定とは切り離して言葉にする。
+// 報告を受けた側が、どの入力に対応すべきかを判断できるようにするのが目的。
+const ZONE_LABEL = { left: "左", center: "中央＝中央ボタン", right: "右" };
+
+function triggerShape(t) {
+  if (t.src === "key") return "キー「" + t.key + "」";
+  const adx = Math.abs(t.dx || 0), ady = Math.abs(t.dy || 0);
+  if (adx >= R.DRAG_MIN_PX && adx >= ady) {
+    return "横ドラッグ（" + (t.dx < 0 ? "左向き" : "右向き") + "）";
+  }
+  if (ady >= R.DRAG_MIN_PX && ady > adx) {
+    return "縦ドラッグ（" + (t.dy < 0 ? "上向き" : "下向き") + "）";
+  }
+  return "タップ（" + (ZONE_LABEL[t.zone] || "位置不明") + "）";
+}
+
+/** 1操作（バースト）を「◯◯ ×2（ダブル）」のような1行にまとめる */
+function burstPattern(b) {
+  if (!b.triggers.length) return null;
+  const out = [];
+  for (const t of b.triggers) {
+    const s = triggerShape(t);
+    const last = out[out.length - 1];
+    if (last && last.s === s) last.n++;
+    else out.push({ s: s, n: 1 });
+  }
+  return out.map(function (x) {
+    return x.s + (x.n > 1 ? " ×" + x.n + (x.n === 2 ? "（ダブル）" : "（連続）") : "");
+  }).join(" ＋ ");
+}
+
+/** そのパターンを今のスコアアプリがどう扱うか */
+function burstHandling(b) {
+  const sides = [];
+  for (const t of b.triggers) if (t.side && sides.indexOf(t.side) < 0) sides.push(t.side);
+  if (!sides.length) {
+    const r = b.triggers[b.triggers.length - 1] || {};
+    if (r.reason === "unsupported") return "アプリは反応しない（見ていないキー）";
+    if (r.reason === "center")      return "アプリは無視する（中央" + R.CENTER_BAND + "px帯）";
+    if (r.reason === "repeat")      return "アプリは無視する（キーリピート）";
+    if (r.reason === "throttle")    return "アプリは無視する（" + R.THROTTLE_MS + "ms以内の連続）";
+    return "アプリは無視する";
+  }
+  if (sides.length > 1) return "A・B両方に反応してしまう（" + sides.join("→") + "）";
+  const n = b.triggers.filter(function (t) { return t.side; }).length;
+  const act = n >= 3 ? "3連打＝リセット" : n === 2 ? "2連打＝取り消し(UNDO)" : "1回＝得点加算";
+  return sides[0] + "サイドとして " + act;
+}
+
+/** セッション全体で、同じパターンをまとめて数える */
+function patternTable() {
+  const map = [];
+  for (const b of bursts) {
+    const p = burstPattern(b);
+    if (!p) continue;
+    const h = burstHandling(b);
+    const key = p + " ||| " + h;
+    let row = null;
+    for (const m of map) if (m.key === key) { row = m; break; }
+    if (row) { row.count++; if (b.label && row.labels.indexOf(b.label) < 0) row.labels.push(b.label); }
+    else map.push({ key: key, pattern: p, handling: h, count: 1, labels: b.label ? [b.label] : [] });
+  }
+  map.sort(function (a, b) { return b.count - a.count; });
+  return map;
 }
 
 function burstVerdict(b) {
@@ -1034,6 +1201,14 @@ function renderHistory() {
 
     const body = document.createElement("div");
     body.className = "burst-evts";
+    const pat = burstPattern(b);
+    if (pat) {
+      const prow = document.createElement("div");
+      prow.className = "evt o";
+      prow.innerHTML = '<span class="t"></span><span class="n">パターン</span>'
+                     + '<span class="d"><b>' + esc(pat) + "</b> ／ " + esc(burstHandling(b)) + "</span>";
+      body.appendChild(prow);
+    }
     for (const e of b.events) {
       const row = document.createElement("div");
       row.className = "evt " + e.cls;
@@ -1125,10 +1300,15 @@ function buildReport() {
       ignored: summary.ignored, unsupported: summary.unknown,
       usable: summary.a > 0 && summary.b > 0,
     },
+    patterns: patternTable().map(function (r) {
+      return { pattern: r.pattern, handling: r.handling, count: r.count, labels: r.labels };
+    }),
+    summaryText: summaryText(),
     bursts: bursts.map(function (b) {
       return {
         index: b.index, label: b.label || null,
         startMs: b.startMs, verdict: burstVerdict(b).txt,
+        pattern: burstPattern(b), handling: b.triggers.length ? burstHandling(b) : null,
         events: b.events.map(function (e) { return { t: e.t, type: e.type, detail: e.detail }; }),
         triggers: b.triggers,
       };
@@ -1165,9 +1345,8 @@ document.getElementById("btnSave").addEventListener("click", function () {
   sim.lastUiAt = Date.now();
 });
 
-document.getElementById("btnCopy").addEventListener("click", function () {
-  const text = JSON.stringify(buildReport(), null, 2);
-  sim.lastUiAt = Date.now();
+/** クリップボードへcoppy（古い環境では execCommand にフォールバック） */
+function copyText(text, okMsg) {
   function fallback() {
     const ta = document.createElement("textarea");
     ta.value = text;
@@ -1177,15 +1356,36 @@ document.getElementById("btnCopy").addEventListener("click", function () {
     let ok = false;
     try { ok = document.execCommand("copy"); } catch (e) {}
     ta.remove();
-    toast(ok ? "診断結果をコピーしました" : "コピーできませんでした。JSON保存をお使いください");
+    toast(ok ? okMsg : "コピーできませんでした。JSON保存をお使いください");
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(function () {
-      toast("診断結果をコピーしました");
-    }, fallback);
+    navigator.clipboard.writeText(text).then(function () { toast(okMsg); }, fallback);
   } else {
     fallback();
   }
+}
+
+// 結果を送る：端末の共有シート（LINE・メール等）を開く。
+// 非対応の環境ではコピーに切り替える。宛先はこのページには持たせない。
+document.getElementById("btnShare").addEventListener("click", function () {
+  sim.lastUiAt = Date.now();
+  const text = summaryText();
+  if (navigator.share) {
+    navigator.share({ title: "リモコン動作確認の結果", text: text }).then(function () {
+      toast("共有しました");
+    }, function (err) {
+      // ユーザーが共有をやめた場合は何もしない
+      if (err && err.name === "AbortError") return;
+      copyText(text, "共有できなかったのでコピーしました");
+    });
+  } else {
+    copyText(text, "結果をコピーしました。メールやLINEに貼り付けて送ってください");
+  }
+});
+
+document.getElementById("btnCopy").addEventListener("click", function () {
+  sim.lastUiAt = Date.now();
+  copyText(summaryText(), "結果をコピーしました");
 });
 
 document.getElementById("btnClear").addEventListener("click", function () {
@@ -1199,6 +1399,7 @@ document.getElementById("btnClear").addEventListener("click", function () {
   document.getElementById("vMain").className = "big v-dim";
   document.getElementById("vMain").textContent = "下の黒いエリアでリモコンのボタンを押してください";
   document.getElementById("vSub").textContent = "キー入力・タップ・ドラッグのどれでも検出します。";
+  renderPatterns();
   queueRender();
   toast("記録を消去しました");
   sim.lastUiAt = Date.now();
@@ -1211,6 +1412,7 @@ document.getElementById("btnClear").addEventListener("click", function () {
 
 sim.render();
 renderSummary();
+renderPatterns();
 try { resize(); } catch (e) { /* 描画が使えなくても記録・判定は続ける */ }
 
 })();
